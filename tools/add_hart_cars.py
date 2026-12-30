@@ -231,7 +231,8 @@ def main() -> int:
             pools = keep_live_pools(pools_for(code_id, sql), live_shipments, marks)
             live_ids[marks] = post_car(marks, code_id, remarks, pools)
             print(f"{roster_id}: added to the running STS as car {live_ids[marks]}, code {code}")
-            if LIVE_PHOTOS.is_dir():
+            # LIVE_PHOTOS is this Mac's own STS (uat): an id from another STS could be another car's photo there
+            if sts_api.expected_stack() == "uat" and LIVE_PHOTOS.is_dir():
                 save_photo(live_ids[marks], roster_id, LIVE_PHOTOS)
         if marks in known:
             continue
