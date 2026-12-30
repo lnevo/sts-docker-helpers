@@ -97,6 +97,13 @@ class LivePosts(unittest.TestCase):
         self.assertEqual(self.seed_cars(), {"AA1": "1", "BB2": "2"})
         self.photo.assert_any_call("1", "BB2", self.live_photos)
 
+    def test_a_car_posted_to_another_sts_leaves_this_macs_photo_folder_alone(self):
+        sts = FakeSts({}, next_id=1)
+        with mock.patch.dict("os.environ", {"STS_EXPECT_STACK": "live"}):
+            self.assertEqual(self.run_tool(sts, "BB2"), 0)
+        self.assertEqual(sts.posted, ["BB2"])
+        self.assertNotIn(self.live_photos, [c.args[2] for c in self.photo.call_args_list])
+
 
 if __name__ == "__main__":
     unittest.main()
