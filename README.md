@@ -42,7 +42,7 @@ Run from **`external/sts-helpers/`** (the repo root, or its `bin/`):
 | `merge_car_fleet_from_backup.sh` | Copy car roster from a backup into generated seed                                                      |
 | `apply_shipment_tune.sh`         | Tune shipment order intervals (sandbox DB only)                                                        |
 | `build_hart_seed_package.sh`     | Assemble portable `hart_seed_package/`                                                                 |
-| `tools/add_hart_cars.py`         | Add new cars to the seed and the running database, with fixed ids (run by hart-ops `bin/cars publish`) |
+| `tools/add_hart_cars.py`         | Add new cars to the seed, and to the running STS when it does not list them (run by hart-ops `bin/cars publish`) |
 
 ### Examples
 
@@ -147,8 +147,6 @@ Still docker by design, and why:
   touch its files directly.
 - `run_catalog_tests.sh`: `validate_catalog_api.php` and the OpenAPI/recipe
   generators read the PHP source.
-- `tools/add_hart_cars.py` needs the new car to get the seed's id; the API
-  assigns ids, so it fails loudly when they differ.
 
 ## Requirements
 
