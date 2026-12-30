@@ -3,9 +3,15 @@
 
     add_hart_cars.py NW32800 [more roster ids]
 
-Each car gets the next free STS id, recorded in seed/inputs/sts_added_cars.csv so
-a regenerated seed keeps it. Roster order must not set these ids: inserting a car
-would renumber every later car and break the RollingStock/{id}.jpg photos.
+A named car is posted when the running STS does not list it, even if an earlier run
+(with STS stopped) already wrote it to the seed. STS assigns the id, and the car's
+photo in the running STS is named by that id.
+
+A car new to the seed gets the id STS gave it, or the next free seed id when STS is
+stopped or another seed car has that id. The seed id is recorded in
+seed/inputs/sts_added_cars.csv so a regenerated seed keeps it. Roster order must not
+set these ids: inserting a car would renumber every later car and break the
+RollingStock/{id}.jpg photos.
 
 Cars join at South Yard, Empty, with the pools of another car of the same code.
 """
@@ -110,32 +116,33 @@ def keep_live_pools(pools: list[str], live: set[str], marks: str) -> list[str]:
     return [p for p in pools if p in live]
 
 
-def apply_live(cars: list[tuple[str, str, str, str, list[str]]]) -> None:
-    """POST /cars for (car_id, marks, code_id, remarks, pools); the new id must match car_id.
+def live_car_ids() -> dict[str, str]:
+    """Map reporting marks -> STS id for every car the running STS lists."""
+    return {c["reporting_marks"]: str(c["id"]) for c in sts_api.get_all("/cars")}
 
-    The API assigns ids itself. Photos are named by car id, so an id that differs from the
-    seed's is an error, not something to carry on with.
-    """
-    live_shipments = {str(s["id"]) for s in sts_api.get("/shipments")}
-    for car_id, marks, code_id, remarks, pools in cars:
-        pools = keep_live_pools(pools, live_shipments, marks)
-        created = sts_api.post("/cars", {
-            "reporting_marks": marks,
-            "car_code_id": int(code_id),
-            "location_id": int(SOUTH_YARD),
-            "home_location_id": int(SOUTH_YARD),
-            "status": "Empty",
-            "remarks": remarks,
-            "load_count": 0,
-            "owner_id": int(OWNER),
-            "on_off_rr": "on",
-            "pools": [int(p) for p in pools],
-        })
-        if str(created.get("id")) != car_id:
-            raise SystemExit(
-                f"{marks}: STS gave it id {created.get('id')}, the seed expects {car_id}. "
-                "The running database is out of step with the seed; fix or remove the car by hand."
-            )
+
+def post_car(marks: str, code_id: str, remarks: str, pools: list[str]) -> str:
+    """POST /cars for one car; returns the id STS gave it."""
+    created = sts_api.post("/cars", {
+        "reporting_marks": marks,
+        "car_code_id": int(code_id),
+        "location_id": int(SOUTH_YARD),
+        "home_location_id": int(SOUTH_YARD),
+        "status": "Empty",
+        "remarks": remarks,
+        "load_count": 0,
+        "owner_id": int(OWNER),
+        "on_off_rr": "on",
+        "pools": [int(p) for p in pools],
+    })
+    return str(created["id"])
+
+
+def choose_seed_id(live_id: str | None, used: set[str]) -> str:
+    """The id STS gave the car, or the next free one when there is none or the seed already uses it."""
+    if live_id and live_id not in used:
+        return live_id
+    return str(max(map(int, used), default=0) + 1)
 
 
 def final_image(name: str) -> Path | None:
@@ -147,8 +154,8 @@ def final_image(name: str) -> Path | None:
     return None
 
 
-def save_photo(car_id: str, roster_id: str, seed_path: Path) -> bool:
-    """Write {car_id}.jpg for the seed and for the running container. False when there is no photo."""
+def save_photo(car_id: str, roster_id: str, folder: Path) -> bool:
+    """Write {car_id}.jpg in the folder. False when there is no photo."""
     with (INPUTS / "image_metadata.csv").open(newline="", encoding="utf-8") as fh:
         row = next((r for r in csv.DictReader(fh) if r.get("roster_id") == roster_id), None)
     name = (row or {}).get("source_image", "")
@@ -158,13 +165,9 @@ def save_photo(car_id: str, roster_id: str, seed_path: Path) -> bool:
         return False
     from PIL import Image
 
-    targets = [seed_path.with_name(f"{seed_path.name}_photos")]
-    if LIVE_PHOTOS.is_dir():
-        targets.append(LIVE_PHOTOS)
+    folder.mkdir(parents=True, exist_ok=True)
     with Image.open(source) as image:
-        for folder in targets:
-            folder.mkdir(parents=True, exist_ok=True)
-            image.convert("RGB").save(folder / f"{car_id}.jpg", "JPEG", quality=85, optimize=True)
+        image.convert("RGB").save(folder / f"{car_id}.jpg", "JPEG", quality=85, optimize=True)
     return True
 
 
@@ -188,8 +191,9 @@ def main() -> int:
     cars = car_rows(sql)
     known = {marks for marks, _ in cars.values()}
     added = read_added()
-    ids = [int(c) for c in cars] + [int(a["sts_car_id"]) for a in added]
-    next_id = max(ids, default=0) + 1
+    used = set(cars) | {a["sts_car_id"] for a in added}
+    use_live = not args.no_live and live_db_running()
+    live_ids = live_car_ids() if use_live else {}
 
     pending = []
     for roster_id in args.roster_ids:
@@ -197,8 +201,8 @@ def main() -> int:
         if car is None:
             raise SystemExit(f"{roster_id} is not in the roster.")
         marks = f"{car.get('roadName', '')}{car.get('roadNumber', '')}"
-        if marks in known:
-            print(f"{roster_id} is already in the seed.")
+        if marks in known and (not use_live or marks in live_ids):
+            print(f"{roster_id} is already in the {'seed and the running STS' if use_live else 'seed'}.")
             continue
         car_type = car.get("type", "")
         length = car.get("length", "")
@@ -213,28 +217,33 @@ def main() -> int:
                 "Add the car code in STS, then publish again."
             )
         remarks = f"{car_type} {length}ft" if length else car_type
-        pending.append((roster_id, str(next_id), code, marks, code_id, remarks))
-        next_id += 1
+        pending.append((roster_id, code, marks, code_id, remarks))
 
+    if not use_live:
+        print("STS is not running; the running database is not updated.")
+    if not pending:
+        return 0
+
+    live_shipments = {str(s["id"]) for s in sts_api.get("/shipments")} if use_live else set()
     lines: list[str] = []
-    live_cars: list[tuple[str, str, str, str, list[str]]] = []
-    for roster_id, car_id, code, marks, code_id, remarks in pending:
-        lines.extend(statements(car_id, marks, code_id, remarks, sql))
-        live_cars.append((car_id, marks, code_id, remarks, pools_for(code_id, sql)))
-        added.append(
-            dict(zip(COLUMNS, (roster_id, car_id, code, marks, remarks)))
-        )
-        save_photo(car_id, roster_id, seed_path)
-        print(f"{roster_id}: STS car {car_id}, code {code}")
+    for roster_id, code, marks, code_id, remarks in pending:
+        if use_live and marks not in live_ids:
+            pools = keep_live_pools(pools_for(code_id, sql), live_shipments, marks)
+            live_ids[marks] = post_car(marks, code_id, remarks, pools)
+            print(f"{roster_id}: added to the running STS as car {live_ids[marks]}, code {code}")
+            if LIVE_PHOTOS.is_dir():
+                save_photo(live_ids[marks], roster_id, LIVE_PHOTOS)
+        if marks in known:
+            continue
+        seed_id = choose_seed_id(live_ids.get(marks), used)
+        used.add(seed_id)
+        lines.extend(statements(seed_id, marks, code_id, remarks, sql))
+        added.append(dict(zip(COLUMNS, (roster_id, seed_id, code, marks, remarks))))
+        save_photo(seed_id, roster_id, seed_path.with_name(f"{seed_path.name}_photos"))
+        print(f"{roster_id}: seed car {seed_id}, code {code}")
     if not lines:
         return 0
 
-    use_live = not args.no_live and live_db_running()
-    if use_live:
-        apply_live(live_cars)
-        print("Added to the running STS database.")
-    else:
-        print("STS is not running; the seed is updated and the running database was not.")
     with seed_path.open("a", encoding="utf-8") as fh:
         fh.write("\n".join(lines) + "\n")
     with ADDED.open("w", newline="", encoding="utf-8") as fh:
